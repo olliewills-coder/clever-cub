@@ -436,7 +436,7 @@ const MEMORY_TEXT = {pics:['Find the matching pairs!','Tap two cards. Find the p
 // ---------- saved state ----------
 const STORE_KEY = 'clevercub.v1', LOG_KEY = 'clevercub.log.v1';
 const freshState = () => ({coins:0, earned:0, games:{}, stickers:[], stats:{}, adapt:{}, last:null,
-  settings:{name:'', autoRead:false, voice:true, sfx:true, rate:0.9, voiceURI:'', unlockAll:false, adaptive:true, lively:true, pack:true}});
+  settings:{name:'', autoRead:false, voice:true, sfx:true, rate:0.9, voiceURI:'', unlockAll:false, adaptive:true, lively:true, pack:true, caps:{spell:3}, spellNames:false}});
 function load(){
   const d = freshState(); let s = null;
   try { s = JSON.parse(localStorage.getItem(STORE_KEY)); } catch(e) {}
@@ -445,6 +445,9 @@ function load(){
 }
 let S = QUIET ? freshState() : load();
 function save(){ if (QUIET) return; try { localStorage.setItem(STORE_KEY, JSON.stringify(S)); } catch(e) {} }
+// A game can stop at a set level (grown-ups choose it). Spelling stops at the three-letter words until school has taught her to spell.
+const topOf = id => Math.max(1, Math.min(GAME[id].levels.length, (S.settings.caps || {})[id] || Infinity));
+const held = id => topOf(id) < GAME[id].levels.length;
 function gs(id){ return S.games[id] || (S.games[id] = {unlocked:1, stars:{}}); }
 
 // ---------- play-time log ----------
@@ -482,7 +485,8 @@ function adaptAfterLevel(p){
   const acc = r.filter(x => x.ok).length / r.length, fast = r.filter(x => x.fast).length / r.length;
   let change = '';
   if (acc >= ADAPT.upAcc && fast >= ADAPT.upFast){
-    if (a.b < ADAPT.max){ a.b++; change = 'up'; }
+    if (held(p.gameId)){ /* a game that stops early never gets harder by itself */ }
+    else if (a.b < ADAPT.max){ a.b++; change = 'up'; }
     else { const st = gs(p.gameId); if (p.lvl + 2 <= g.levels.length && st.unlocked < p.lvl + 2){ st.unlocked = p.lvl + 2; change = 'skip'; } }
     a.recent = [];
   } else if (acc < ADAPT.downAcc){
@@ -933,8 +937,8 @@ const GAME = Object.fromEntries(GAMES.map(g => [g.id, g]));
 const gameStars = id => Object.values(gs(id).stars).reduce((a,b) => a+b, 0);
 const totalStars = () => GAMES.reduce((a,g) => a + gameStars(g.id), 0);
 const rankOf = n => RANKS.filter(r => n >= r.min).pop();
-const isUnlocked = (id, n) => S.settings.unlockAll || n <= gs(id).unlocked;
-const allDone = id => GAME[id].levels.every((_,i) => (gs(id).stars[i+1] || 0) > 0);
+const isUnlocked = (id, n) => n <= topOf(id) && (S.settings.unlockAll || n <= gs(id).unlocked);
+const allDone = id => GAME[id].levels.slice(0, topOf(id)).every((_,i) => (gs(id).stars[i+1] || 0) > 0);
 function stat(id, ok){ const k = S.stats[id] || (S.stats[id] = {q:0, ok:0}); k.q++; if (ok) k.ok++; }
 
 // ---------- screens ----------
@@ -985,9 +989,9 @@ function showHome(){
 // where she left off: the level she left part-way, or the next one after a finished level
 function resumeTarget(){
   const l = S.last, g = l && GAME[l.game];
-  if (!g || !(l.level >= 1 && l.level <= g.levels.length)) return null;
+  if (!g || !(l.level >= 1 && l.level <= topOf(g.id))) return null;
   const n = l.finished ? l.level + 1 : l.level;
-  return {g, last:l.level, finished:!!l.finished, n:n <= g.levels.length ? n : null};
+  return {g, last:l.level, finished:!!l.finished, n:n <= topOf(g.id) ? n : null};
 }
 const resumeLine = g => `Last time you played ${g.name}. Let's keep going!`;
 function resumeHTML(){
@@ -1001,18 +1005,19 @@ function resumeLast(){
   return showLevels(rs.g.id);
 }
 function tileHTML(g){
-  const st = gs(g.id), lv = Math.min(st.unlocked, g.levels.length), pct = Math.round(gameStars(g.id) / (g.levels.length*3) * 100);
+  const st = gs(g.id), top = topOf(g.id), lv = Math.min(st.unlocked, top);
+  const pct = Math.round(g.levels.slice(0, top).reduce((a,_,i) => a + (st.stars[i+1] || 0), 0) / (top*3) * 100);
   return `<button class="btn tile" data-act="game" data-g="${g.id}" style="--c:${g.color}"><span class="ic">${g.icon}</span><span class="nm">${g.name}</span>
     <span class="lv">${allDone(g.id) ? '🏆 All done!' : 'Level ' + lv}</span><span class="bar"><i style="width:${pct}%"></i></span></button>`;
 }
 
 function showLevels(gid){
   leaveLevel(); screen = 'levels'; P = null; closeOverlay(); curGame = gid;
-  const g = GAME[gid], st = gs(gid), cur = Math.min(st.unlocked, g.levels.length), badge = (CHALLENGE[String(ad(gid).b)] || {}).badge;
+  const g = GAME[gid], st = gs(gid), cur = Math.min(st.unlocked, topOf(gid)), badge = (CHALLENGE[String(ad(gid).b)] || {}).badge;
   setColour(g.color);
   app.innerHTML = `<div class="topbar"><button class="btn iconbtn" data-act="home" aria-label="Home">🏠</button><div class="title" style="color:${g.color}">${g.icon} ${g.name}</div><div class="spacer"></div>${badge ? `<div class="pill chal">${badge}</div>` : ''}${coinPill()}</div>
     <div class="greet"><button class="btn speak" data-act="speak" aria-label="Read it to me">🔊</button><div>Pick a level!</div></div>
-    <div class="levels">${g.levels.map((L,i) => {
+    <div class="levels">${g.levels.slice(0, topOf(gid)).map((L,i) => {
       const n = i+1, un = isUnlocked(gid, n), s = st.stars[n] || 0, now = (n===cur && !s);
       return `<button class="btn lvl ${un ? '' : 'locked'} ${now ? 'current' : ''}" data-act="${un ? 'level' : 'locked'}" data-n="${n}">
         <span class="n">${un ? n : '🔒'}</span><span class="st">${starsHTML(s)}</span><span class="d">${L.desc}</span>${now ? '<span class="me">🦁</span>' : ''}</button>`;
@@ -1031,7 +1036,7 @@ function buildQuestions(g, L, b){
   return qs;
 }
 function startLevel(gid, n){
-  const g = GAME[gid]; if (!g || n < 1 || n > g.levels.length) return showLevels(gid);
+  const g = GAME[gid]; if (!g || n < 1 || n > topOf(gid)) return showLevels(gid);
   leaveLevel(); closeOverlay(); curGame = gid; screen = 'play';
   const L = g.levels[n-1], b = ad(gid).b;
   S.last = {game:gid, level:n, at:new Date().toISOString(), finished:false}; save();
@@ -1110,7 +1115,7 @@ function onSpell(btn){
     btn.classList.add('used');
     const slot = $$('.slot')[P.pos]; slot.textContent = need; slot.classList.remove('ghost'); slot.classList.add('filled');
     P.pos++; Sound.play('pop');
-    if (P.pos === q.word.length){ P.locked = true; correct(slot, q); } else Voice.say([sayL(need)], {kind:'letter'});
+    if (P.pos === q.word.length){ P.locked = true; correct(slot, q); } else if (S.settings.spellNames) Voice.say([sayL(need)], {kind:'letter'});
   } else {
     btn.classList.remove('shake'); void btn.offsetWidth; btn.classList.add('shake'); wrong();
   }
@@ -1192,7 +1197,7 @@ function finishLevel(){
   p.done = true;
   const rankBefore = rankOf(totalStars());
   st.stars[p.lvl] = Math.max(st.stars[p.lvl] || 0, stars);
-  const last = p.lvl >= g.levels.length, newUnlock = !last && st.unlocked < p.lvl+1;
+  const last = p.lvl >= topOf(p.gameId), newUnlock = !last && st.unlocked < p.lvl+1;
   if (!last) st.unlocked = Math.max(st.unlocked, p.lvl+1);
   if (g.kind === 'memory'){ const a = ad(p.gameId), dur = activeMs() - p.lStart; a.recent.push({ok:p.mistakes <= p.memory.pairs, fast:dur <= p.memory.pairs*7000}); if (a.recent.length > ADAPT.keep) a.recent.shift(); }
   const change = adaptAfterLevel(p);
@@ -1344,6 +1349,7 @@ function showParents(){
       ${Pack.ok ? toggleRow('pPack', `Use the recorded voice${Pack.meta && Pack.meta.label ? ' (' + esc(Pack.meta.label) + ')' : ''}`, s.pack !== false, 'Lines the recording does not cover use the iPad voice.') : ''}
       ${toggleRow('pAuto','Read every question out loud by itself',s.autoRead,'Off: she taps 🔊 when she wants a question read. Listening questions always play.')}
       ${toggleRow('pVoice','Talking (cheers, counting, names)',s.voice)}
+      ${toggleRow('pSpellNames','Say letter names while spelling',s.spellNames,'Off: she hears a pop for each letter, then the whole word. School may teach the letter sounds first.')}
       ${toggleRow('pLively','Lively voice',s.lively,'Higher, quicker voice for cheers; calmer for questions.')}
       ${toggleRow('pSfx','Sound effects',s.sfx)}
       <label class="frow"><span>Talking speed</span><select id="pRate">${[[0.75,'Slow'],[0.9,'Normal'],[1,'Quick']].map(([v,l]) => `<option value="${v}" ${+s.rate === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
@@ -1351,10 +1357,11 @@ function showParents(){
       <button class="btn smallbtn" data-act="testvoice">🔊 Test the voice</button>
       <p class="note">For a better iPad voice: Settings → Accessibility → Spoken Content → Voices → English, download a voice marked <b>Enhanced</b> or <b>Premium</b> (for example Tessa, Karen or Ava), then pick it here.</p></section>
     <section class="card2"><h3>Progress</h3>
-      <table class="prog"><tr><th>Game</th><th>Level</th><th>Stars</th></tr>${GAMES.map(g => {
+      <div class="scrollx"><table class="prog"><tr><th>Game</th><th>Level</th><th>Stars</th><th>Stops at level</th></tr>${GAMES.map(g => {
         const st = gs(g.id);
-        return `<tr><td>${g.icon} ${g.name}</td><td>${Math.min(st.unlocked, g.levels.length)} of ${g.levels.length}</td><td>${gameStars(g.id)} of ${g.levels.length*3}</td></tr>`;
-      }).join('')}</table>
+        return `<tr><td>${g.icon} ${g.name}</td><td id="lv-${g.id}">${levelText(g.id)}</td><td>${gameStars(g.id)} of ${g.levels.length*3}</td><td><span class="chgrp"><button class="btn" data-act="capdown" data-g="${g.id}" aria-label="Stop ${g.name} a level earlier">−</button><span id="cap-${g.id}">${capText(g.id)}</span><button class="btn" data-act="capup" data-g="${g.id}" aria-label="Let ${g.name} go a level further">+</button></span></td></tr>`;
+      }).join('')}</table></div>
+      <p class="note">A game shows only the levels up to the one it stops at, and never gets harder by itself while it is held back. Stars she already has are kept. Spelling starts off stopping at Level 3 (three-letter words).</p>
       <p>Coins now: <b>${S.coins}</b> · Coins earned in total: <b>${S.earned}</b> · Stickers: <b>${S.stickers.length} of ${ALL_STICKERS.length}</b> · Rank: <b>${rankOf(totalStars()).name}</b> (${totalStars()} stars)</p>
       ${toggleRow('pUnlock','Open all levels',s.unlockAll,'Lets her skip ahead. Her stars and coins stay as they are.')}
       <button class="btn smallbtn" data-act="addcoins">${COIN} Give 10 coins</button><button class="btn smallbtn danger" data-act="reset">Reset all progress</button></section>
@@ -1377,6 +1384,7 @@ function showParents(){
   on('pPack', 'change', e => { S.settings.pack = e.target.checked; save(); });
   on('pAuto', 'change', e => { S.settings.autoRead = e.target.checked; save(); });
   on('pVoice', 'change', e => { S.settings.voice = e.target.checked; save(); });
+  on('pSpellNames', 'change', e => { S.settings.spellNames = e.target.checked; save(); });
   on('pLively', 'change', e => { S.settings.lively = e.target.checked; save(); });
   on('pSfx', 'change', e => { S.settings.sfx = e.target.checked; save(); });
   on('pUnlock', 'change', e => { S.settings.unlockAll = e.target.checked; save(); });
@@ -1385,6 +1393,15 @@ function showParents(){
   on('pSync', 'change', e => Sync.setUrl(e.target.value));
 }
 function testVoice(){ Sound.unlock(); Voice.say(['How many apples?', pick(PRAISE)], {kind:'cheer', force:true}); }
+const levelText = id => `${Math.min(gs(id).unlocked, topOf(id))} of ${GAME[id].levels.length}`;
+const capText = id => `${topOf(id)} <small>· ${held(id) ? GAME[id].levels[topOf(id)-1].desc : 'all levels'}</small>`;
+function changeCap(id, d){
+  const n = topOf(id) + d, caps = S.settings.caps = Object.assign({}, S.settings.caps);
+  if (n < 1) return;
+  if (n >= GAME[id].levels.length) delete caps[id]; else caps[id] = n;
+  save();
+  const c = $('#cap-' + id), l = $('#lv-' + id); if (c) c.innerHTML = capText(id); if (l) l.textContent = levelText(id);
+}
 function changeChallenge(id, d){ const a = ad(id), from = a.b; a.b = Math.max(ADAPT.min, Math.min(ADAPT.max, a.b + d)); a.recent = []; save(); Sync.adj(id, from, a.b); showParents(); }
 
 // ---------- sending progress to the grown-ups' dashboard ----------
@@ -1426,7 +1443,7 @@ const Sync = {
     LOG.sessions.forEach(x => { const k = dayKey(x.t); if (want.has(k)) days[k] = (days[k] || 0) + x.ms; });
     LOG.q.forEach(x => { const k = dayKey(x.t); if (want.has(k)){ const a = qdays[k] || (qdays[k] = [0, 0]); a[0]++; if (x.ok) a[1]++; } });
     const games = {};
-    GAMES.forEach(g => { games[g.id] = {lv:Math.min(gs(g.id).unlocked, g.levels.length), of:g.levels.length, b:ad(g.id).b, stars:gameStars(g.id)}; });
+    GAMES.forEach(g => { games[g.id] = {lv:Math.min(gs(g.id).unlocked, topOf(g.id)), of:g.levels.length, b:ad(g.id).b, stars:gameStars(g.id)}; });
     const lastQ = LOG.q[LOG.q.length - 1], lastL = LOG.levels[LOG.levels.length - 1];
     const lastPlayed = [lastQ && lastQ.t, lastL && lastL.t].filter(Boolean).sort().pop() || null;
     const last = S.last && GAME[S.last.game] ? {game:S.last.game, level:S.last.level, at:S.last.at, finished:!!S.last.finished} : null;
@@ -1534,6 +1551,8 @@ document.addEventListener('click', e => {
     case 'testvoice': return testVoice();
     case 'chup': return changeChallenge(t.dataset.g, 1);
     case 'chdown': return changeChallenge(t.dataset.g, -1);
+    case 'capup': return changeCap(t.dataset.g, 1);
+    case 'capdown': return changeCap(t.dataset.g, -1);
     case 'exportlog': return exportLog();
     case 'syncnow': if (!Sync.on()) return toast('Add the Google address first'); toast('Sending…'); return Sync.flush();
     case 'synctest': return Sync.test();
@@ -1601,6 +1620,8 @@ function selfTest(){
   const errs = [], bad = s => typeof s !== 'string' || /undefined|NaN|\[object/.test(s);
   const badParts = p => !Array.isArray(p) || !p.length || p.some(x => bad(x) || !x.trim());
   let n = 0;
+  if (topOf('spell') !== 3) errs.push(`caps: Spelling starts at ${topOf('spell')}, wanted 3`);
+  S.settings.caps = {};   // every level is tested below; stopping early has its own test
   for (const w of new Set([...START_WORDS, ...EASY3, ...EASY3_CLEAR, ...WORD4, ...WORD5, ...RHYMES.flat()])) if (!PICS[w]) errs.push(`no picture for ${w}`);
   for (const w of Object.keys(NEAR)) if (NEAR[w].includes(w) || new Set(NEAR[w]).size !== NEAR[w].length) errs.push(`NEAR list for ${w}`);
   for (const g of GAMES) g.levels.forEach((L, li) => [-1,0,1,2].forEach(b => {
@@ -1727,6 +1748,30 @@ function selfTest(){
     if (!collectPhrases().includes(resumeLine(GAME.count))) errs.push('resume: line missing from the voice list');
     S.last = null; showHome();
   } catch(e){ errs.push('resume: ' + e.message + ' ' + (e.stack || '').split('\n')[1]); }
+  // a game that stops early: the later levels are hidden, it never gets harder by itself, and nothing she has is lost
+  try {
+    S.settings.caps = {spell:3}; const st = gs('spell'); st.unlocked = 10; st.stars = {1:3, 2:3, 3:2, 4:1, 10:1}; ad('spell').b = 0;
+    showLevels('spell'); screens++; if ($$('.lvl').length !== 3) errs.push(`caps: ${$$('.lvl').length} levels shown`);
+    startLevel('spell', 4); if (screen !== 'levels') errs.push('caps: a level past the stop opened');
+    S.settings.unlockAll = true; if (isUnlocked('spell', 4)) errs.push('caps: open all levels went past the stop'); S.settings.unlockAll = false;
+    S.last = {game:'spell', level:10, at:new Date().toISOString(), finished:true}; showHome(); if ($('.resume')) errs.push('caps: home offers a hidden level');
+    if (!/All done/.test($('.tile[data-g="spell"]').textContent)) errs.push('caps: tile');
+    startLevel('spell', 3); const said = [], keepSay = Voice.say; Voice.say = p => said.push(...[].concat(p));
+    const tile = ch => [...$$('.tilel')].find(b => b.dataset.l === ch && !b.classList.contains('used'));
+    for (const ch of P.qs[0].word.slice(0, -1)) onSpell(tile(ch));
+    if (said.length) errs.push(`caps: letter names said while spelling ${said}`);
+    S.settings.spellNames = true; P.idx = 1; renderQuestion(); onSpell(tile(P.qs[1].word[0])); Voice.say = keepSay;
+    if (said.length !== 1) errs.push('caps: letter names did not come back when switched on'); S.settings.spellNames = false;
+    ad('spell').recent = Array(10).fill({ok:true, fast:true}); finishLevel(); closeOverlay();
+    if (ad('spell').b !== 0 || gs('spell').unlocked !== 10) errs.push('caps: got harder by itself');
+    const g = Sync.snap().games.spell; if (g.lv !== 3 || g.of !== 10) errs.push(`caps: snapshot ${JSON.stringify(g)}`);
+    showParents(); screens++; changeCap('spell', 1); if (topOf('spell') !== 4 || !/^4/.test($('#cap-spell').textContent)) errs.push('caps: + did not open Level 4');
+    for (let i=0; i<9; i++) changeCap('spell', 1);
+    if (held('spell') || gs('spell').stars[10] !== 1) errs.push('caps: opening every level again lost something');
+    for (let i=0; i<12; i++) changeCap('spell', -1);
+    if (topOf('spell') !== 1) errs.push('caps: went below Level 1');
+    S.settings.caps = {}; S.last = null; showHome();
+  } catch(e){ errs.push('caps: ' + e.message + ' ' + (e.stack || '').split('\n')[1]); }
   const phrases = collectPhrases();
   const out = document.createElement('pre'); out.id = 'selftest';
   out.textContent = JSON.stringify({questionsChecked:n, screensDrawn:screens, phrases:phrases.length, loggedLevels:LOG.levels.length, loggedQuestions:LOG.q.length, errorCount:errs.length, errors:errs.slice(0,40)});
